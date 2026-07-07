@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>온라인 어항 :: 멍때리기</title>
+<style>
+  :root{
+    --bg:#050a06;
+    --panel:#081208;
+    --border:#1e4d2b;
+    --dim:#2e7d4f;
+    --text:#7fdc9a;
+    --bright:#b6ffcc;
+    --cyan:#6fd7d7;
+    --amber:#e0c26e;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:var(--bg);
+    color:var(--text);
+    font-family:"Cascadia Mono","D2Coding","Consolas","Courier New",monospace;
+    font-size:14px;
+    display:flex;flex-direction:column;height:100vh;overflow:hidden;
+  }
+  header{
+    display:flex;align-items:center;gap:16px;
+    padding:6px 14px;border-bottom:1px solid var(--border);
+    color:var(--dim);white-space:nowrap;overflow:hidden;
+  }
+  header .title{color:var(--bright)}
+  header .right{margin-left:auto;display:flex;gap:16px}
+  #online{color:var(--cyan)}
+  #clock{color:var(--amber)}
+  main{flex:1;display:flex;min-height:0}
+  #tankwrap{
+    flex:1;min-width:0;position:relative;
+    border-right:1px solid var(--border);
+    padding:8px;
+  }
+  #tank{
+    width:100%;height:100%;
+    line-height:1.15;
+    white-space:pre;overflow:hidden;
+    color:var(--dim);
+  }
+  #chat{
+    width:340px;flex-shrink:0;display:flex;flex-direction:column;
+    background:var(--panel);
+  }
+  #chat h2{
+    font-size:13px;font-weight:normal;color:var(--dim);
+    padding:6px 10px;border-bottom:1px solid var(--border);
+  }
+  #msgs{
+    flex:1;overflow-y:auto;padding:8px 10px;
+    display:flex;flex-direction:column;gap:3px;
+    scrollbar-width:thin;scrollbar-color:var(--border) transparent;
+  }
+  .m{word-break:break-all;white-space:pre-wrap}
+  .m .n{color:var(--cyan)}
+  .m.sys{color:var(--dim);font-style:italic}
+  #cooldown{
+    padding:4px 10px;color:var(--amber);font-size:12px;
+    border-top:1px solid var(--border);
+  }
+  #inputrow{
+    display:flex;border-top:1px solid var(--border);
+  }
+  #inputrow .prompt{padding:8px 0 8px 10px;color:var(--dim)}
+  #input{
+    flex:1;background:transparent;border:none;outline:none;
+    color:var(--bright);font:inherit;padding:8px;
+    caret-color:var(--bright);
+  }
+  #measure{position:absolute;visibility:hidden;white-space:pre}
+  @media (max-width:760px){
+    main{flex-direction:column}
+    #tankwrap{border-right:none;border-bottom:1px solid var(--border);flex:1;min-height:0}
+    #chat{width:100%;height:42%;flex-shrink:0}
+  }
+</style>
+</head>
+<body>
+<header>
+  <span class="title">~ 온라인 어항 ~</span>
+  <span>매일 00시(KST) 초기화</span>
+  <span class="right">
+    <span id="online">접속 -명</span>
+    <span id="fishcount">물고기 -마리</span>
+    <span id="clock">--:--:--</span>
+  </span>
+</header>
+<main>
+  <div id="tankwrap"><pre id="tank"></pre><span id="measure">M</span></div>
+  <div id="chat">
+    <h2>[ 채팅 ] /fish &lt;모양&gt; 으로 물고기 풀기 · /help</h2>
+    <div id="msgs"></div>
+    <div id="cooldown"></div>
+    <div id="inputrow">
+      <span class="prompt">&gt;</span>
+      <input id="input" maxlength="200" autocomplete="off" spellcheck="false"
+             placeholder="메시지 또는 /fish ><(((º>">
+    </div>
+  </div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+'use strict';
+/* ================= 설정 ================= */
+const SUPABASE_URL = 'https://xfyzrqsbdweckjgxefjr.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_CFQn2cVa58AV-iRDqq0QfQ_Hy4rARoV';
+const COOLDOWN_MS  = 10 * 60 * 1000; // 물고기 10분 쿨다운
+
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+/* ============ 로컬 유저 데이터 (로그인 없음) ============ */
+function lsGet(k, d){ try{ return localStorage.getItem(k) ?? d; }catch(e){ return d; } }
+function lsSet(k, v){ try{ localStorage.setItem(k, v); }catch(e){} }
+
+let uid = lsGet('aq_uid', null);
+if(!uid){ uid = 'u' + Math.random().toString(36).slice(2, 10); lsSet('aq_uid', uid); }
+let myName = lsGet('aq_name', null);
+if(!myName){
+  const adj = ['멍때리는','졸린','헤엄치는','반짝이는','느긋한','뽀글대는','물멍하는','유유자적'];
+  myName = adj[Math.floor(Math.random()*adj.length)] + '어부' + Math.floor(Math.random()*900+100);
+  lsSet('aq_name', myName);
+}
+
+/* ============ 서울 자정 계산 (매일 00시 초기화 기준) ============ */
+function seoulParts(){
+  const now = new Date();
+  const s = new Date(now.toLocaleString('en-US', {timeZone:'Asia/Seoul'}));
+  const mid = new Date(s); mid.setHours(0,0,0,0);
+  const sinceMid = s - mid;
+  return { sinceMid, untilMid: 86400000 - sinceMid };
+}
+function seoulMidnightISO(){
+  return new Date(Date.now() - seoulParts().sinceMid).toISOString();
+}
+
+/* ================= 어항 렌더 엔진 ================= */
+const tankEl = document.getElementById('tank');
+const wrapEl = document.getElementById('tankwrap');
+const measEl = document.getElementById('measure');
+let C = 80, R = 24; // 격자 크기(문자 단위)
+
+function resize(){
+  const chW = measEl.getBoundingClientRect().width;
+  const chH = measEl.getBoundingClientRect().height * 1.15;
+  C = Math.max(40, Math.floor((wrapEl.clientWidth - 16) / chW));
+  R = Math.max(14, Math.floor((wrapEl.clientHeight - 16) / chH));
+}
+window.addEventListener('resize', resize);
+
+const MIR = {'>':'<','<':'>','(' :')',')':'(','[':']',']':'[','{':'}','}':'{','/':'\\','\\':'/','d':'b','b':'d','q':'p','p':'q'};
+function mirror(s){ return [...s].reverse().map(c => MIR[c] || c).join(''); }
+
+const PALETTE = ['#8dffb0','#6fd7ff','#ffd75f','#ff9b6f','#ff6fd7','#a0ff5f','#c8a8ff','#5fffe0'];
+function hashColor(str){
+  let h = 0; for(const ch of str) h = (h*31 + ch.charCodeAt(0)) >>> 0;
+  return PALETTE[h % PALETTE.length];
+}
+
+let fishes = [];   // {shape, name, color, x, y, vx, phase, amp}
+let bubbles = [];  // {x, y, sway, ch}
+let crab = { x: 5, dir: 1 };
+
+function addFishRow(row){
+  if(fishes.some(f => f.id === row.id)) return;
+  fishes.push({
+    id: row.id, shape: row.shape, name: row.owner_name,
+    color: hashColor(row.id),
+    x: Math.random() * Math.max(1, C - row.shape.length),
+    y: 2 + Math.random() * Math.max(1, R - 8),
+    vx: (Math.random() < .5 ? -1 : 1) * (2 + Math.random()*4),
+    phase: Math.random() * 6.28,
+    amp: .6 + Math.random() * 1.2
+  });
+  document.getElementById('fishcount').textContent = '물고기 ' + fishes.length + '마리';
+}
+
+const CASTLE = ['  /\\',' /  \\','| [] |','|_/\\_|'];
+
+let lastT = performance.now();
+let tickN = 0;
+function tick(){
+  const now = performance.now();
+  const dt = Math.min(.2, (now - lastT) / 1000);
+  lastT = now;
+  const t = now / 1000;
+  if(tickN++ % 10 === 0) resize(); // 패널 크기 변화 추적
+
+  // 물고기 이동
+  const floorY = R - 2;
+  for(const f of fishes){
+    f.x += f.vx * dt;
+    const maxX = C - f.shape.length - 1;
+    if(f.x < 1){ f.x = 1; f.vx = Math.abs(f.vx); }
+    if(f.x > maxX){ f.x = Math.max(1, maxX); f.vx = -Math.abs(f.vx); }
+    if(Math.random() < .002) f.vx = -f.vx;
+    f.yNow = Math.min(floorY - 2, Math.max(1, Math.round(f.y + Math.sin(t * .8 + f.phase) * f.amp)));
+    if(Math.random() < .012) bubbles.push({ x: f.vx > 0 ? f.x + f.shape.length : f.x, y: f.yNow - 1, sway: Math.random()*6, ch: '.' });
+  }
+  // 기포
+  if(Math.random() < .16) bubbles.push({ x: 2 + Math.random()*(C-4), y: floorY, sway: Math.random()*6, ch: 'o' });
+  for(const b of bubbles){ b.y -= dt * (2 + Math.random()); }
+  bubbles = bubbles.filter(b => b.y > 1);
+  // 게
+  crab.x += crab.dir * dt * 1.5;
+  if(crab.x < 2 || crab.x > C - 10) crab.dir *= -1;
+
+  render(t);
+}
+
+function render(t){
+  // 셀 격자: ch + 색상클래스
+  const g = Array.from({length: R}, () => Array.from({length: C}, () => [' ', 0]));
+  const put = (x, y, s, col) => {
+    x = Math.round(x); y = Math.round(y);
+    if(y < 0 || y >= R) return;
+    for(let i = 0; i < s.length; i++){
+      const xi = x + i;
+      if(xi >= 0 && xi < C && s[i] !== ' ') g[y][xi] = [s[i], col];
+    }
+  };
+  const DIM = 0, CYAN = 1, AMBER = 2;
+
+  // 수면
+  let surf = '';
+  for(let x = 0; x < C; x++) surf += (Math.floor(x + t*3) % 6 < 3) ? '~' : '˜';
+  put(0, 0, surf, CYAN);
+
+  // 모래 바닥
+  let sand = '';
+  for(let x = 0; x < C; x++){ const r = (x*2654435761 >>> 8) % 7; sand += r < 3 ? '.' : (r < 5 ? ',' : '_'); }
+  put(0, R-1, sand, DIM);
+
+  // 성
+  for(let i = 0; i < CASTLE.length; i++) put(C - 14, R - 2 - CASTLE.length + i + 1, CASTLE[i], AMBER);
+
+  // 수초 (열 위치 고정, 좌우로 흔들림)
+  const weedCols = [.08, .18, .33, .55, .72, .8];
+  weedCols.forEach((fx, wi) => {
+    const x = Math.floor(fx * C);
+    const h = 3 + (wi * 7) % 4;
+    for(let k = 0; k < h; k++){
+      const ch = (Math.floor(t*1.5) + k + wi) % 2 ? '(' : ')';
+      put(x, R - 2 - k, ch, DIM);
+    }
+  });
+
+  // 게
+  put(crab.x, R - 2, crab.dir > 0 ? 'v(;,;)v' : 'v(;,;)v', AMBER);
+
+  // 기포
+  for(const b of bubbles) put(b.x + Math.sin(t + b.sway)*.9, b.y, b.ch, CYAN);
+
+  // 물고기 (색상 인덱스 3+)
+  fishes.forEach((f, i) => {
+    put(f.x, f.yNow ?? f.y, f.vx >= 0 ? f.shape : mirror(f.shape), 3 + i);
+  });
+
+  // HTML 조립 (같은 색 연속 구간을 span으로 묶음)
+  const colOf = i => i === 0 ? 'var(--dim)' : i === 1 ? 'var(--cyan)' : i === 2 ? 'var(--amber)' : fishes[i-3].color;
+  const esc = c => c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '&' ? '&amp;' : c;
+  let html = '';
+  for(let y = 0; y < R; y++){
+    let run = '', runCol = -1;
+    for(let x = 0; x < C; x++){
+      const [ch, col] = g[y][x];
+      const cc = ch === ' ' ? runCol : col;
+      if(cc !== runCol && run){
+        html += runCol === 0 ? esc0(run) : `<span style="color:${colOf(runCol)}">${esc0(run)}</span>`;
+        run = '';
+      }
+      runCol = cc === -1 ? col : cc;
+      if(runCol === -1) runCol = 0;
+      run += ch;
+    }
+    if(run) html += runCol <= 0 ? esc0(run) : `<span style="color:${colOf(runCol)}">${esc0(run)}</span>`;
+    html += '\n';
+  }
+  tankEl.innerHTML = html;
+  function esc0(s){ return s.replace(/[<>&]/g, esc); }
+}
+
+/* ================= 채팅 ================= */
+const msgsEl = document.getElementById('msgs');
+const inputEl = document.getElementById('input');
+
+function chatLine(name, text){
+  const d = document.createElement('div'); d.className = 'm';
+  const n = document.createElement('span'); n.className = 'n';
+  n.style.color = hashColor(name);
+  n.textContent = '<' + name + '> ';
+  d.appendChild(n); d.appendChild(document.createTextNode(text));
+  pushMsg(d);
+}
+function sysMsg(text){
+  const d = document.createElement('div'); d.className = 'm sys';
+  d.textContent = '* ' + text;
+  pushMsg(d);
+}
+function pushMsg(d){
+  msgsEl.appendChild(d);
+  while(msgsEl.children.length > 300) msgsEl.removeChild(msgsEl.firstChild);
+  msgsEl.scrollTop = msgsEl.scrollHeight;
+}
+
+/* ---- Realtime: 채팅 broadcast + 접속자 presence ---- */
+const room = sb.channel('aquarium-lobby', {
+  config: { broadcast: { self: true }, presence: { key: uid } }
+});
+room.on('broadcast', { event: 'chat' }, ({ payload }) => {
+  if(payload && payload.name && payload.text) chatLine(String(payload.name).slice(0,20), String(payload.text).slice(0,200));
+});
+room.on('presence', { event: 'sync' }, () => {
+  const n = Object.keys(room.presenceState()).length;
+  document.getElementById('online').textContent = '접속 ' + n + '명';
+});
+room.subscribe(status => {
+  if(status === 'SUBSCRIBED'){
+    room.track({ name: myName });
+    sysMsg('접속되었습니다. 당신은 "' + myName + '" 입니다. (/nick 이름 으로 변경)');
+    sysMsg('10분에 한 번, /fish <모양> 으로 물고기를 풀 수 있습니다. 예: /fish ><(((º>');
+    sysMsg('어항은 매일 00시(한국시간)에 초기화됩니다.');
+  }else if(status === 'CHANNEL_ERROR' || status === 'TIMED_OUT'){
+    sysMsg('연결이 불안정합니다. 잠시 후 자동 재시도...');
+  }
+});
+
+/* ---- Realtime: 새 물고기 (DB insert 전파) ---- */
+sb.channel('fish-feed')
+  .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'aquarium_fish' }, payload => {
+    addFishRow(payload.new);
+    sysMsg(payload.new.owner_name + ' 님이 물고기를 풀어놓았습니다: ' + payload.new.shape);
+  })
+  .subscribe();
+
+/* ---- 오늘 물고기 불러오기 ---- */
+async function loadFish(){
+  const { data, error } = await sb.from('aquarium_fish')
+    .select('*').gte('created_at', seoulMidnightISO()).order('created_at');
+  if(error){ sysMsg('물고기를 불러오지 못했습니다: ' + error.message); return; }
+  fishes = [];
+  (data || []).forEach(addFishRow);
+  document.getElementById('fishcount').textContent = '물고기 ' + fishes.length + '마리';
+}
+
+/* ---- 물고기 풀기 (10분 쿨다운, localStorage) ---- */
+function cooldownLeft(){
+  const last = parseInt(lsGet('aq_lastFish', '0'), 10) || 0;
+  return Math.max(0, last + COOLDOWN_MS - Date.now());
+}
+async function releaseFish(shapeRaw){
+  const shape = shapeRaw.replace(/[\r\n\t]/g, '').trim();
+  if(shape.length < 2 || shape.length > 30){
+    sysMsg('물고기 모양은 2~30글자여야 합니다. 예: /fish ><>  또는  /fish ><(((º>');
+    return;
+  }
+  const left = cooldownLeft();
+  if(left > 0){
+    const m = Math.floor(left/60000), s = Math.floor(left%60000/1000);
+    sysMsg('아직 물고기를 풀 수 없습니다. ' + m + '분 ' + s + '초 남음.');
+    return;
+  }
+  const { error } = await sb.from('aquarium_fish').insert({ owner_name: myName, shape });
+  if(error){ sysMsg('물고기를 넣지 못했습니다: ' + error.message); return; }
+  lsSet('aq_lastFish', String(Date.now()));
+}
+
+/* ---- 입력 처리 ---- */
+inputEl.addEventListener('keydown', e => {
+  if(e.key !== 'Enter') return;
+  const raw = inputEl.value;
+  const text = raw.trim();
+  inputEl.value = '';
+  if(!text) return;
+  if(text.startsWith('/fish')){
+    releaseFish(raw.replace(/^\s*\/fish/, ''));
+  }else if(text.startsWith('/nick ')){
+    const nn = text.slice(6).trim().slice(0, 20);
+    if(nn){ myName = nn; lsSet('aq_name', nn); room.track({ name: nn }); sysMsg('닉네임이 "' + nn + '" 으로 변경되었습니다.'); }
+  }else if(text === '/help'){
+    sysMsg('/fish <모양> : 아스키 물고기 풀기 (10분에 1번, 2~30글자)');
+    sysMsg('/nick <이름> : 닉네임 변경 (컴퓨터에 저장됨)');
+    sysMsg('추천 모양: ><>   ><(((º>   <º)))><   ><}}}*>   d[o_0]b');
+  }else{
+    room.send({ type: 'broadcast', event: 'chat', payload: { name: myName, text: text.slice(0,200) } });
+  }
+});
+
+/* ---- 쿨다운 표시 + 시계 ---- */
+setInterval(() => {
+  const left = cooldownLeft();
+  const cd = document.getElementById('cooldown');
+  if(left > 0){
+    const m = Math.floor(left/60000), s = String(Math.floor(left%60000/1000)).padStart(2,'0');
+    cd.textContent = '다음 물고기까지 ' + m + ':' + s;
+  }else{
+    cd.textContent = '물고기 풀 수 있음! → /fish <모양>';
+  }
+  document.getElementById('clock').textContent =
+    new Date().toLocaleTimeString('ko-KR', { hour12: false, timeZone: 'Asia/Seoul' }) + ' KST';
+}, 1000);
+
+/* ---- 매일 00시(KST) 초기화 ---- */
+function scheduleMidnightReset(){
+  setTimeout(() => {
+    fishes = [];
+    loadFish();
+    sysMsg('[00:00] 어항이 초기화되었습니다. 새로운 하루!');
+    scheduleMidnightReset();
+  }, seoulParts().untilMid + 2000);
+}
+
+/* ---- 시작 ---- */
+resize();
+loadFish();
+scheduleMidnightReset();
+setInterval(tick, 100); // 터미널풍 10fps
+</script>
+</body>
+</html>
